@@ -1,0 +1,15 @@
+{
+  "manifest_version": 3,
+  "name": "Nova Dial — Speed Dial New Tab",
+  "version": "1.0.0",
+  "description": "Modern glassmorphism speed dial new tab page: visual bookmarks, groups, custom icons and backgrounds.",
+  "chrome_url_overrides": {
+    "newtab": "newtab.html"
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": ["unlimitedStorage"]
+}
