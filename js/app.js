@@ -9,6 +9,8 @@ const ICON_SVG = {
   edit: '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>',
   trash: '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M6 6l1 14h10l1-14"/></svg>',
   close: '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>',
+  lock: '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>',
+  unlock: '<svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 7-1.2"/></svg>',
 };
 
 /* Theme presets: [accent, accent2, bg(canvas), text]. First is the original look. */
@@ -22,7 +24,8 @@ const THEME_PRESETS = {
 const DEFAULT_THEME = Object.assign({}, THEME_PRESETS.Aurora);
 const DEFAULT_LAYOUT = { scale: 100, width: 100, gutter: 22 };
 // fit: cover|contain|stretch|tile|center|parallax. parallax: 0..100 (intensity, used only when fit=parallax)
-const DEFAULT_BG = { type: 'default', url: '', blobId: null, fit: 'cover', parallax: 30 };
+const DEFAULT_BG = { type: 'default', url: '', blobId: null, fit: 'cover', parallax: 30, slides: [], slideshow: false, slideInterval: 15, slideRandom: false };
+const DEFAULT_WIDGETS = { clock: true, greeting: true, name: '' };
 
 /* ---------------- State ---------------- */
 let state = null;
@@ -65,10 +68,12 @@ function defaultState() {
     activeGroupId: gSocial,
     bookmarks,
     settings: {
-      openInNewTab: true, tileSize: 'medium', uiHidden: false,
+      openInNewTab: true, tileSize: 'medium', tileSizeCustom: 136, uiHidden: false,
+      locked: false, themeMode: 'dark', defaultIconFit: 'logo',
       theme: Object.assign({}, DEFAULT_THEME),
       layout: Object.assign({}, DEFAULT_LAYOUT),
       background: Object.assign({}, DEFAULT_BG),
+      widgets: Object.assign({}, DEFAULT_WIDGETS),
     },
   };
 }
@@ -78,10 +83,11 @@ async function loadState() {
   if (saved && saved.groups && saved.groups.length) {
     state = saved;
     // sanity defaults
-    state.settings = Object.assign({ openInNewTab: true, tileSize: 'medium', uiHidden: false, background: { type: 'default', url: '', blobId: null } }, state.settings || {});
+    state.settings = Object.assign({ openInNewTab: true, tileSize: 'medium', tileSizeCustom: 136, uiHidden: false, locked: false, themeMode: 'dark', defaultIconFit: 'logo', background: { type: 'default', url: '', blobId: null } }, state.settings || {});
     state.settings.theme = Object.assign({}, DEFAULT_THEME, state.settings.theme);
     state.settings.layout = Object.assign({}, DEFAULT_LAYOUT, state.settings.layout);
     state.settings.background = Object.assign({}, DEFAULT_BG, state.settings.background);
+    state.settings.widgets = Object.assign({}, DEFAULT_WIDGETS, state.settings.widgets);
     if (!state.activeGroupId || !state.groups.some(g => g.id === state.activeGroupId)) {
       state.activeGroupId = state.groups[0].id;
     }
@@ -130,6 +136,15 @@ function faviconUrl(url) {
   const h = hostOf(url);
   return h ? `https://www.google.com/s2/favicons?domain=${encodeURIComponent(h)}&sz=128` : '';
 }
+// Ordered favicon sources to try before falling back to initials.
+function faviconCandidates(url) {
+  const h = hostOf(url);
+  if (!h) return [];
+  return [
+    `https://www.google.com/s2/favicons?domain=${encodeURIComponent(h)}&sz=128`,
+    `https://icons.duckduckgo.com/ip3/${encodeURIComponent(h)}.ico`,
+  ];
+}
 function initialsOf(title, url) {
   const t = (title || hostOf(url) || '?').trim();
   const parts = t.split(/[\s._-]+/).filter(Boolean);
@@ -149,16 +164,33 @@ function initialsHtml(title, url) {
 function escapeHtml(s) {
   return String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
+function validHex(s) { return typeof s === 'string' && /^#[0-9a-fA-F]{6}$/.test(s); }
+// blob: URLs are origin-scoped & ephemeral. The only valid ones here are the object
+// URLs WE created for uploads (tracked in blobUrls). Any other blob: (e.g. copied off
+// YouTube) can't load and triggers "Not allowed to load local resource" — skip those.
+function isExternalBlob(url) {
+  if (typeof url !== 'string' || !url.startsWith('blob:')) return false;
+  for (const u of blobUrls.values()) if (u === url) return false; // one of ours
+  return true;
+}
+
+// Resolve how a bookmark's image sits in its tile: 'logo' (small centered),
+// 'fit' (whole image, no crop), 'cover' (fills tile, crops). 'default' inherits the app setting.
+function effectiveIconFit(bm) {
+  const f = (bm.iconFit && bm.iconFit !== 'default') ? bm.iconFit : (state.settings.defaultIconFit || 'logo');
+  return ['logo', 'fit', 'cover', 'custom'].includes(f) ? f : 'logo';
+}
 
 /* Returns an HTML string for a bookmark/icon image with built-in initials fallback. */
 function iconMarkup(bm) {
-  let src = '';
-  if (bm.iconType === 'auto') src = faviconUrl(bm.url);
-  else if (bm.iconType === 'url') src = bm.iconUrl;
-  else if (bm.iconType === 'upload') src = blobUrl(bm.iconBlobId) || '';
-  if (!src) return initialsHtml(bm.title, bm.url);
-  // image with error swap handled in bindImageFallbacks (no inline handlers per CSP)
-  return `<img data-src="${escapeHtml(src)}" data-fallback-html='${escapeHtml(initialsHtml(bm.title, bm.url))}' alt="" />`;
+  let srcs = [];
+  if (bm.iconType === 'auto') srcs = faviconCandidates(bm.url);
+  else if (bm.iconType === 'url') srcs = [bm.iconUrl];
+  else if (bm.iconType === 'upload') srcs = [blobUrl(bm.iconBlobId) || ''];
+  srcs = srcs.filter(s => s && !isExternalBlob(s));
+  if (!srcs.length) return initialsHtml(bm.title, bm.url);
+  // Candidate list tried in order by bindImageFallbacks; last resort is initials.
+  return `<img data-srcs="${escapeHtml(srcs.join('\n'))}" data-fallback-html='${escapeHtml(initialsHtml(bm.title, bm.url))}' alt="" />`;
 }
 
 /* ---------------- DOM refs ---------------- */
@@ -181,8 +213,25 @@ function renderGroups() {
     const count = state.bookmarks.filter(b => b.groupId === g.id).length;
     const btn = document.createElement('button');
     btn.className = 'group-tab' + (g.id === state.activeGroupId ? ' active' : '');
-    btn.innerHTML = `${escapeHtml(g.name)}<span class="count">${count}</span>`;
+    btn.dataset.gid = g.id;
+    const lead = g.icon ? `<span class="g-icon">${escapeHtml(g.icon)}</span>`
+      : (validHex(g.color) ? `<span class="g-dot" style="background:${g.color}"></span>` : '');
+    btn.innerHTML = `${lead}<span class="g-name">${escapeHtml(g.name)}</span><span class="count">${count}</span>`;
     btn.addEventListener('click', () => { state.activeGroupId = g.id; saveState(); renderGroups(); renderGrid(); });
+
+    // Reorder group tabs by dragging them (disabled in locked mode).
+    if (!state.settings.locked) {
+      btn.draggable = true;
+      btn.addEventListener('dragstart', (e) => {
+        draggingGroupId = g.id; btn.classList.add('dragging-group');
+        if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
+      });
+      btn.addEventListener('dragend', async () => {
+        btn.classList.remove('dragging-group');
+        if (draggingGroupId) { persistGroupOrderFromDom(); await saveState(); renderGroups(); }
+        draggingGroupId = null;
+      });
+    }
 
     // Drop a dragged bookmark onto this tab to move it into the group.
     btn.addEventListener('dragover', (e) => {
@@ -224,11 +273,9 @@ function activeBookmarks() {
 
 function renderGrid() {
   gridEl.className = 'grid size-' + state.settings.tileSize;
-  let list = activeBookmarks();
-  if (searchTerm) {
-    const q = searchTerm.toLowerCase();
-    list = list.filter(b => (b.title || '').toLowerCase().includes(q) || (b.url || '').toLowerCase().includes(q));
-  }
+  if (state.settings.tileSize === 'custom') gridEl.style.setProperty('--tile', (state.settings.tileSizeCustom || 136) + 'px');
+  else gridEl.style.removeProperty('--tile');
+  const list = searchTerm ? matchedBookmarks() : activeBookmarks();
   gridEl.innerHTML = '';
   if (!list.length) {
     emptyEl.hidden = false;
@@ -243,17 +290,20 @@ function renderGrid() {
 function cardEl(bm) {
   const card = document.createElement('div');
   card.className = 'card';
-  card.draggable = true;
+  card.draggable = !state.settings.locked;
   card.dataset.id = bm.id;
   card.tabIndex = 0;
   card.setAttribute('role', 'link');
   card.setAttribute('aria-label', bm.title || hostOf(bm.url) || bm.url);
+  if (bm.notes) card.title = bm.notes;
   card.addEventListener('keydown', (e) => {
     if (e.target.closest('.card-tools')) return;
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openBookmark(bm); }
   });
+  const _fit = effectiveIconFit(bm);
+  const _thumbStyle = _fit === 'custom' ? ` style="--icon-scale:${Math.max(10, Math.min(100, bm.iconScale || 70))}%"` : '';
   card.innerHTML = `
-    <div class="card-thumb">${iconMarkup(bm)}</div>
+    <div class="card-thumb fit-${_fit}"${_thumbStyle}>${iconMarkup(bm)}</div>
     <div class="card-title">${escapeHtml(bm.title || hostOf(bm.url))}</div>
     <div class="card-tools">
       <button class="card-chip edit" title="Edit" aria-label="Edit bookmark">${ICON_SVG.edit}</button>
@@ -264,40 +314,97 @@ function cardEl(bm) {
     openBookmark(bm);
   });
   card.querySelector('.edit').addEventListener('click', (e) => { e.stopPropagation(); openBookmarkModal(bm); });
-  card.querySelector('.del').addEventListener('click', async (e) => {
-    e.stopPropagation();
-    const ok = await confirmModal('Delete bookmark', `Remove “${bm.title || hostOf(bm.url)}”?`, 'Delete');
-    if (!ok) return;
-    if (bm.iconBlobId) await removeBlob(bm.iconBlobId);
-    state.bookmarks = state.bookmarks.filter(b => b.id !== bm.id);
-    await saveState();
-    renderGroups(); renderGrid();
+  card.querySelector('.del').addEventListener('click', (e) => { e.stopPropagation(); deleteBookmarkWithUndo(bm); });
+  card.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    const others = state.groups.filter(g => g.id !== bm.groupId);
+    const items = [
+      { label: 'Open', onClick: () => openBookmark(bm) },
+      { label: 'Open in new tab', onClick: () => window.open(bm.url, '_blank') },
+      { label: 'Edit…', onClick: () => openBookmarkModal(bm) },
+    ];
+    if (others.length) {
+      items.push({ separator: true });
+      others.forEach(g => items.push({
+        label: 'Move to ' + g.name,
+        onClick: async () => {
+          bm.groupId = g.id;
+          bm.order = state.bookmarks.filter(b => b.groupId === g.id && b.id !== bm.id).length;
+          await saveState(); renderGroups(); renderGrid();
+        },
+      }));
+    }
+    items.push({ separator: true });
+    items.push({ label: 'Delete', danger: true, onClick: () => deleteBookmarkWithUndo(bm) });
+    openContextMenu(e.clientX, e.clientY, items);
   });
   attachDrag(card);
   return card;
 }
 
 function bindImageFallbacks(scope) {
-  scope.querySelectorAll('img[data-src]').forEach(img => {
-    const src = img.getAttribute('data-src');
+  scope.querySelectorAll('img[data-srcs]').forEach(img => {
+    const srcs = (img.getAttribute('data-srcs') || '').split('\n').filter(Boolean);
     const fbHtml = img.getAttribute('data-fallback-html');
-    img.addEventListener('error', () => {
-      const wrap = document.createElement('span');
-      wrap.innerHTML = fbHtml;
-      img.replaceWith(wrap.firstElementChild);
-    }, { once: true });
-    img.src = src;
+    let i = 0;
+    const tryNext = () => {
+      if (i >= srcs.length) { // exhausted → initials
+        const wrap = document.createElement('span');
+        wrap.innerHTML = fbHtml;
+        img.replaceWith(wrap.firstElementChild);
+        return;
+      }
+      img.src = srcs[i++];
+    };
+    img.addEventListener('error', tryNext);
+    tryNext();
   });
 }
 
 function openBookmark(bm) {
-  if (state.settings.openInNewTab) window.open(bm.url, '_blank');
-  else window.location.href = bm.url;
+  navigateTo(bm.url);
+}
+function navigateTo(url) {
+  if (state.settings.openInNewTab) window.open(url, '_blank');
+  else window.location.href = url;
+}
+// Bookmarks currently matching the search box (active group), in display order.
+function matchedBookmarks() {
+  const q = searchTerm.toLowerCase();
+  return activeBookmarks().filter(b =>
+    (b.title || '').toLowerCase().includes(q) ||
+    (b.url || '').toLowerCase().includes(q) ||
+    (b.tags || []).some(t => t.toLowerCase().includes(q)));
+}
+// Enter in the search box: open the first matching bookmark; if none, treat the
+// query as a URL (has a dot, no spaces) or a Google search.
+function runOmnibox() {
+  const q = searchTerm.trim();
+  if (!q) return;
+  const first = matchedBookmarks()[0];
+  if (first) { openBookmark(first); return; }
+  const isUrl = /^[a-z]+:\/\//i.test(q) || (/^[^\s]+\.[^\s]{2,}/.test(q) && !q.includes(' '));
+  if (isUrl) navigateTo(/^[a-z]+:\/\//i.test(q) ? q : 'https://' + q);
+  else navigateTo('https://www.google.com/search?q=' + encodeURIComponent(q));
 }
 
 /* ---------------- Drag & drop reorder ---------------- */
 let draggingId = null;        // id of the bookmark currently being dragged
 let movedAcrossGroup = false; // set when a drop onto a group tab moved it elsewhere
+let draggingGroupId = null;   // id of the group tab currently being reordered
+
+function persistGroupOrderFromDom() {
+  const ids = [...groupsEl.querySelectorAll('.group-tab[data-gid]')].map(b => b.dataset.gid);
+  state.groups.sort((a, b) => ids.indexOf(a.id) - ids.indexOf(b.id));
+}
+function groupAfter(x) {
+  const tabs = [...groupsEl.querySelectorAll('.group-tab[data-gid]:not(.dragging-group)')];
+  for (const t of tabs) {
+    const r = t.getBoundingClientRect();
+    if (x < r.left + r.width / 2) return t;
+  }
+  return null;
+}
 
 function attachDrag(card) {
   card.addEventListener('dragstart', () => {
@@ -348,19 +455,25 @@ function persistOrderFromDom() {
 
 /* ---------------- Background ---------------- */
 let _parallaxHandler = null;
+let _slideTimer = null;
+let _slideIndex = 0;
 
-function applyBackground() {
-  const bg = state.settings.background;
-  const layer = $('#bg-layer');
-  let img = '';
-  if (bg.type === 'url' && bg.url) img = bg.url;
-  else if (bg.type === 'upload' && blobUrl(bg.blobId)) img = blobUrl(bg.blobId);
+function clearSlideTimer() { if (_slideTimer) { clearInterval(_slideTimer); _slideTimer = null; } }
 
+function currentSlideSrc() {
+  const slides = state.settings.background.slides || [];
+  if (!slides.length) return '';
+  if (_slideIndex >= slides.length) _slideIndex = 0;
+  return blobUrl(slides[_slideIndex]) || '';
+}
+
+// Paint one image onto the bg layer (with fit/parallax) or reset to the CSS gradient.
+function setLayerImage(layer, img) {
   detachParallax(layer);
   layer.style.transform = '';
-
+  if (isExternalBlob(img)) img = '';
   if (img) {
-    // test-load; on failure keep gradient fallback
+    const bg = state.settings.background;
     const test = new Image();
     test.onload = () => {
       layer.style.backgroundImage = `linear-gradient(rgba(7,11,18,0.30),rgba(7,11,18,0.45)), url("${img}")`;
@@ -369,12 +482,38 @@ function applyBackground() {
     test.onerror = () => { layer.style.backgroundImage = ''; };
     test.src = img;
   } else {
-    // reset inline fit overrides so the CSS default gradient shows through
     layer.style.backgroundImage = '';
     layer.style.backgroundSize = '';
     layer.style.backgroundRepeat = '';
     layer.style.backgroundPosition = '';
   }
+}
+
+function applyBackground() {
+  const bg = state.settings.background;
+  const layer = $('#bg-layer');
+  clearSlideTimer();
+
+  const slides = bg.slides || [];
+  if (bg.slideshow && slides.length) {
+    if (_slideIndex >= slides.length) _slideIndex = 0;
+    setLayerImage(layer, currentSlideSrc());
+    if (slides.length > 1) {
+      _slideTimer = setInterval(() => {
+        if (bg.slideRandom && slides.length > 1) {
+          let n; do { n = Math.floor(Math.random() * slides.length); } while (n === _slideIndex);
+          _slideIndex = n;
+        } else { _slideIndex = (_slideIndex + 1) % slides.length; }
+        setLayerImage(layer, currentSlideSrc());
+      }, Math.max(3, bg.slideInterval || 15) * 1000);
+    }
+    return;
+  }
+
+  let img = '';
+  if (bg.type === 'url' && bg.url) img = bg.url;
+  else if (bg.type === 'upload' && blobUrl(bg.blobId)) img = blobUrl(bg.blobId);
+  setLayerImage(layer, img);
 }
 
 // Set background sizing for the image layer (2nd layer; the dark gradient overlay
@@ -417,6 +556,36 @@ function attachParallax(layer, pct) {
   window.addEventListener('mousemove', _parallaxHandler, { passive: true });
 }
 
+/* ---------------- Widgets (clock / date / greeting) ---------------- */
+let _clockTimer = null;
+function renderWidgets() {
+  const w = state.settings.widgets || {};
+  const el = $('#widgets');
+  if (!el) return;
+  if (_clockTimer) { clearInterval(_clockTimer); _clockTimer = null; }
+  const show = !!(w.clock || w.greeting);
+  el.hidden = !show;
+  if (!show) { el.innerHTML = ''; return; }
+  const tick = () => {
+    const now = new Date();
+    let html = '';
+    if (w.clock) {
+      const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(now);
+      const date = new Intl.DateTimeFormat(undefined, { weekday: 'long', day: 'numeric', month: 'long' }).format(now);
+      html += `<div class="w-clock">${escapeHtml(time)}</div><div class="w-date">${escapeHtml(date)}</div>`;
+    }
+    if (w.greeting) {
+      const hr = now.getHours();
+      const part = hr < 5 ? 'Good night' : hr < 12 ? 'Good morning' : hr < 18 ? 'Good afternoon' : 'Good evening';
+      const name = (w.name || '').trim();
+      html += `<div class="w-greeting">${escapeHtml(part)}${name ? ', ' + escapeHtml(name) : ''}</div>`;
+    }
+    el.innerHTML = html;
+  };
+  tick();
+  if (w.clock) _clockTimer = setInterval(tick, 1000);
+}
+
 /* ---------------- Theme & layout ---------------- */
 // Lighten/darken a #rrggbb hex by amt (-1..1). Used to derive the accent gradient end.
 function shadeHex(hex, amt) {
@@ -426,18 +595,52 @@ function shadeHex(hex, amt) {
   const f = c => amt >= 0 ? c + (255 - c) * amt : c * (1 + amt);
   return '#' + [f(r), f(g), f(b)].map(v => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
 }
+// Neutral bg/text defaults per color mode (the rest of the palette comes from CSS class)
+const MODE_NEUTRALS = {
+  dark:  { bg: '#0b1018', text: '#e8eef5' },
+  light: { bg: '#eef2f7', text: '#16202e' },
+};
+function resolveMode() {
+  const m = state.settings.themeMode || 'dark';
+  if (m === 'system') return window.matchMedia && window.matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  return m === 'light' ? 'light' : 'dark';
+}
 function applyTheme() {
   const t = state.settings.theme, s = document.documentElement.style;
+  const mode = resolveMode();
+  document.documentElement.classList.toggle('mode-light', mode === 'light');
   s.setProperty('--accent', t.accent);
   s.setProperty('--accent-2', t.accent2 || t.accent);
   s.setProperty('--bg-0', t.bg);
   s.setProperty('--text', t.text);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.content = t.bg;
 }
 function applyLayout() {
   const l = state.settings.layout, s = document.documentElement.style;
   document.documentElement.style.zoom = (l.scale || 100) / 100;
   s.setProperty('--layout-width', (l.width || 100) + '%');
   s.setProperty('--gutter', (l.gutter ?? 22) + 'px');
+}
+
+/* ---------------- Lock (edit) mode ---------------- */
+// Locked = no dragging, no hover edit/delete chips; clicking a card only opens it.
+function applyLocked() {
+  const locked = !!state.settings.locked;
+  document.body.classList.toggle('locked', locked);
+  const b = $('#btn-lock');
+  if (b) {
+    b.innerHTML = locked ? ICON_SVG.lock : ICON_SVG.unlock;
+    b.classList.toggle('active', locked);
+    const label = locked ? 'Unlock layout' : 'Lock layout';
+    b.setAttribute('aria-label', label); b.setAttribute('data-tip', label);
+  }
+}
+async function toggleLocked() {
+  state.settings.locked = !state.settings.locked;
+  applyLocked();
+  await saveState();
+  renderGroups(); renderGrid();
 }
 
 /* ---------------- UI hidden (zen) mode ---------------- */
@@ -538,6 +741,68 @@ function makeColorField(labelText, value, onChange) {
   return { wrap, input: inp };
 }
 
+// Custom styled dropdown (replaces native <select> so it matches the app theme).
+// options: [[value, label], …]. onChange(value). Returns { wrap, value getter/setter }.
+function makeSelect(value, options, onChange) {
+  const wrap = document.createElement('div'); wrap.className = 'cselect';
+  const trigger = document.createElement('button');
+  trigger.type = 'button'; trigger.className = 'cselect-trigger';
+  trigger.setAttribute('aria-haspopup', 'listbox');
+  trigger.setAttribute('aria-expanded', 'false');
+  const labelSpan = document.createElement('span'); labelSpan.className = 'cselect-label';
+  const caret = document.createElement('span'); caret.className = 'cselect-caret'; caret.setAttribute('aria-hidden', 'true'); caret.textContent = '▾';
+  trigger.append(labelSpan, caret);
+  wrap.appendChild(trigger);
+
+  let current = value;
+  const labelFor = v => (options.find(o => o[0] === v) || [v, v])[1];
+  labelSpan.textContent = labelFor(current);
+
+  let menu = null;
+  function close() {
+    if (!menu) return;
+    menu.remove(); menu = null;
+    trigger.setAttribute('aria-expanded', 'false');
+    document.removeEventListener('mousedown', onDocDown, true);
+    document.removeEventListener('keydown', onKey, true);
+    window.removeEventListener('scroll', close, true);
+    window.removeEventListener('resize', close);
+  }
+  function onDocDown(e) { if (menu && !menu.contains(e.target) && !trigger.contains(e.target)) close(); }
+  function onKey(e) { if (e.key === 'Escape') { e.stopPropagation(); close(); } }
+  function open() {
+    if (menu) { close(); return; }
+    menu = document.createElement('div'); menu.className = 'cselect-menu'; menu.setAttribute('role', 'listbox');
+    options.forEach(([v, label]) => {
+      const item = document.createElement('button');
+      item.type = 'button'; item.className = 'cselect-item' + (v === current ? ' active' : '');
+      item.setAttribute('role', 'option'); item.setAttribute('aria-selected', v === current ? 'true' : 'false');
+      item.textContent = label;
+      item.addEventListener('click', () => { current = v; labelSpan.textContent = labelFor(v); close(); onChange(v); });
+      menu.appendChild(item);
+    });
+    document.body.appendChild(menu);
+    const r = trigger.getBoundingClientRect();
+    menu.style.minWidth = r.width + 'px';
+    menu.style.left = r.left + 'px';
+    const mh = menu.offsetHeight;
+    const below = r.bottom + 6;
+    menu.style.top = (below + mh > window.innerHeight - 8 ? Math.max(8, r.top - 6 - mh) : below) + 'px';
+    trigger.setAttribute('aria-expanded', 'true');
+    document.addEventListener('mousedown', onDocDown, true);
+    document.addEventListener('keydown', onKey, true);
+    window.addEventListener('scroll', close, true);
+    window.addEventListener('resize', close);
+  }
+  trigger.addEventListener('click', (e) => { e.stopPropagation(); open(); });
+
+  return {
+    wrap,
+    get value() { return current; },
+    set value(v) { current = v; labelSpan.textContent = labelFor(v); },
+  };
+}
+
 /* ---------------- Bookmark Add/Edit modal ---------------- */
 function openBookmarkModal(existing) {
   openModal((modal, close) => {
@@ -548,6 +813,10 @@ function openBookmarkModal(existing) {
       iconType: existing ? existing.iconType : 'auto',
       iconUrl: existing ? existing.iconUrl : '',
       iconBlobId: existing ? existing.iconBlobId : null,
+      iconFit: existing ? (existing.iconFit || 'default') : 'default',
+      iconScale: existing ? (existing.iconScale || 70) : 70,
+      tags: existing && Array.isArray(existing.tags) ? existing.tags.join(', ') : '',
+      notes: existing ? (existing.notes || '') : '',
       pendingBlob: null, // Blob staged from upload, not yet saved
       pendingUrl: null,  // objectURL for preview of pendingBlob
     };
@@ -603,6 +872,27 @@ function openBookmarkModal(existing) {
     uploadWrap.appendChild(removeBtn);
     modal.appendChild(uploadWrap);
 
+    // Icon size / fit (per-bookmark; 'default' inherits the app setting)
+    const fitWrap = document.createElement('div'); fitWrap.className = 'field';
+    const fitLbl = document.createElement('label'); fitLbl.textContent = 'Icon size'; fitWrap.appendChild(fitLbl);
+    const fitSel = makeSelect(draft.iconFit, [['default', 'Default'], ['logo', 'Logo — small, centered'], ['fit', 'Fit — whole image'], ['cover', 'Cover — fill tile'], ['custom', 'Custom — set %']], (v) => { draft.iconFit = v; syncIconFitUi(); updatePreview(); });
+    fitWrap.appendChild(fitSel.wrap);
+    modal.appendChild(fitWrap);
+
+    // Custom icon size (%) — only shown when fit = Custom
+    const scaleWrap = document.createElement('div'); scaleWrap.className = 'field';
+    const scaleLbl = document.createElement('label'); scaleLbl.textContent = 'Icon size (%)'; scaleWrap.appendChild(scaleLbl);
+    const scaleInp = document.createElement('input');
+    scaleInp.type = 'number'; scaleInp.min = 10; scaleInp.max = 100; scaleInp.step = 5;
+    scaleInp.inputMode = 'numeric'; scaleInp.value = draft.iconScale; scaleInp.autocomplete = 'off';
+    scaleInp.addEventListener('input', () => {
+      const v = Math.max(10, Math.min(100, Math.round(+scaleInp.value || 0) || draft.iconScale));
+      draft.iconScale = v; updatePreview();
+    });
+    scaleWrap.appendChild(scaleInp);
+    modal.appendChild(scaleWrap);
+    function syncIconFitUi() { scaleWrap.style.display = (draft.iconType !== 'none' && draft.iconFit === 'custom') ? '' : 'none'; }
+
     function previewSrc() {
       if (draft.iconType === 'auto') return faviconUrl(urlF.input.value.trim());
       if (draft.iconType === 'url') return draft.iconUrl;
@@ -611,10 +901,15 @@ function openBookmarkModal(existing) {
     }
     function updatePreview() {
       const src = previewSrc();
-      if (draft.iconType === 'none' || !src) {
+      if (draft.iconType === 'none' || !src || isExternalBlob(src)) {
         prev.innerHTML = initialsHtml(titleF.input.value || urlF.input.value, urlF.input.value);
       } else {
         const img = document.createElement('img');
+        const fit = effectiveIconFit(draft);
+        if (fit === 'cover') { img.style.cssText = 'width:100%;height:100%;object-fit:cover'; }
+        else if (fit === 'fit') { img.style.cssText = 'width:100%;height:100%;object-fit:contain'; }
+        else if (fit === 'custom') { const s = Math.max(10, Math.min(100, draft.iconScale || 70)); img.style.cssText = `width:${s}%;height:${s}%;object-fit:contain`; }
+        else { img.style.cssText = 'width:60%;height:60%;object-fit:contain'; }
         img.addEventListener('error', () => { prev.innerHTML = initialsHtml(titleF.input.value || urlF.input.value, urlF.input.value); }, { once: true });
         img.src = src;
         prev.innerHTML = ''; prev.appendChild(img);
@@ -624,6 +919,8 @@ function openBookmarkModal(existing) {
       for (const t in segBtns) segBtns[t].classList.toggle('active', t === draft.iconType);
       urlIconF.wrap.style.display = draft.iconType === 'url' ? '' : 'none';
       uploadWrap.style.display = draft.iconType === 'upload' ? '' : 'none';
+      fitWrap.style.display = draft.iconType === 'none' ? 'none' : '';
+      syncIconFitUi();
       const hasCustomUpload = draft.iconType === 'upload' && (draft.pendingBlob || draft.iconBlobId);
       removeBtn.style.display = hasCustomUpload ? '' : 'none';
       prevHint.textContent = {
@@ -638,6 +935,16 @@ function openBookmarkModal(existing) {
     urlF.input.addEventListener('input', updatePreview);
     refreshIcon();
 
+    // Details: tags + notes
+    modal.appendChild(Object.assign(document.createElement('div'), { className: 'section-label', textContent: 'Details' }));
+    const tagsF = makeField('Tags (comma-separated)', draft.tags, 'text', 'e.g. work, docs');
+    modal.appendChild(tagsF.wrap);
+    const notesWrap = document.createElement('div'); notesWrap.className = 'field';
+    const notesLbl = document.createElement('label'); notesLbl.textContent = 'Notes'; notesWrap.appendChild(notesLbl);
+    const notesInp = document.createElement('textarea'); notesInp.className = 'textarea-input'; notesInp.rows = 2; notesInp.value = draft.notes; notesInp.placeholder = 'Optional note…';
+    notesWrap.appendChild(notesInp);
+    modal.appendChild(notesWrap);
+
     // actions
     const actions = document.createElement('div'); actions.className = 'modal-actions';
     actions.appendChild(btn('Cancel', 'btn', () => { if (draft.pendingUrl) URL.revokeObjectURL(draft.pendingUrl); close(); }));
@@ -646,6 +953,9 @@ function openBookmarkModal(existing) {
       let url = urlF.input.value.trim();
       if (!url) { toast('URL is required', true); return; }
       if (!/^https?:\/\//i.test(url)) url = 'https://' + url;
+      if (draft.iconType === 'url' && isExternalBlob(draft.iconUrl)) { toast('Icon link is a temporary blob: URL from another site and won’t load — use Upload instead', true); return; }
+      const tags = tagsF.input.value.split(',').map(s => s.trim()).filter(Boolean);
+      const notes = notesInp.value.trim();
 
       // resolve icon blob
       let iconBlobId = draft.iconBlobId;
@@ -664,6 +974,10 @@ function openBookmarkModal(existing) {
         existing.iconType = draft.iconType;
         existing.iconUrl = draft.iconType === 'url' ? draft.iconUrl : '';
         existing.iconBlobId = draft.iconType === 'upload' ? iconBlobId : null;
+        existing.iconFit = draft.iconFit;
+        existing.iconScale = draft.iconScale;
+        existing.tags = tags;
+        existing.notes = notes;
       } else {
         const order = activeBookmarks().length;
         state.bookmarks.push({
@@ -671,6 +985,9 @@ function openBookmarkModal(existing) {
           iconType: draft.iconType,
           iconUrl: draft.iconType === 'url' ? draft.iconUrl : '',
           iconBlobId: draft.iconType === 'upload' ? iconBlobId : null,
+          iconFit: draft.iconFit,
+          iconScale: draft.iconScale,
+          tags, notes,
           order,
         });
       }
@@ -717,14 +1034,33 @@ function openGroupSettingsModal() {
     const f = makeField('Rename group', g.name, 'text');
     modal.appendChild(f.wrap);
 
+    const emojiF = makeField('Icon (emoji, optional)', g.icon || '', 'text', 'e.g. 🎬');
+    emojiF.input.maxLength = 4;
+    modal.appendChild(emojiF.wrap);
+
+    let pickedColor = validHex(g.color) ? g.color : '';
+    const colorRow = document.createElement('div'); colorRow.className = 'field color-field';
+    const clbl = document.createElement('label'); clbl.textContent = 'Color dot (optional)';
+    const cright = document.createElement('div'); cright.style.cssText = 'display:flex;align-items:center;gap:8px';
+    const cInput = document.createElement('input'); cInput.type = 'color'; cInput.className = 'color-input'; cInput.value = pickedColor || '#5eead4';
+    cInput.addEventListener('input', () => { pickedColor = cInput.value; });
+    const clrBtn = btn('Clear', 'btn', () => { pickedColor = ''; });
+    clrBtn.style.padding = '6px 12px';
+    cright.append(cInput, clrBtn);
+    colorRow.append(clbl, cright);
+    modal.appendChild(colorRow);
+
     const actions = document.createElement('div'); actions.className = 'modal-actions';
     actions.appendChild(btn('Close', 'btn', close));
-    actions.appendChild(btn('Save name', 'btn btn-primary', async () => {
+    actions.appendChild(btn('Save', 'btn btn-primary', async () => {
       const name = f.input.value.trim();
       if (!name) { toast('Name is required', true); return; }
-      g.name = name; await saveState(); renderGroups();
+      g.name = name;
+      g.icon = emojiF.input.value.trim();
+      g.color = validHex(pickedColor) ? pickedColor : '';
+      await saveState(); renderGroups();
       cur.innerHTML = `Active group: <strong style="color:var(--text)">${escapeHtml(g.name)}</strong>`;
-      toast('Group renamed');
+      toast('Group updated');
     }));
     modal.appendChild(actions);
 
@@ -781,7 +1117,7 @@ function openSettingsModal() {
     }
     function updateBgPreview() {
       const src = bgPreviewSrc();
-      if (!src) { prev.style.background = 'linear-gradient(135deg,#0e1726,#0a0f17)'; prev.innerHTML = ''; return; }
+      if (!src || isExternalBlob(src)) { prev.style.background = 'linear-gradient(135deg,#0e1726,#0a0f17)'; prev.innerHTML = ''; return; }
       prev.style.background = '';
       const ofit = bg.fit === 'contain' ? 'contain' : bg.fit === 'stretch' ? 'fill' : 'cover';
       const img = document.createElement('img'); img.style.width = '100%'; img.style.height = '100%'; img.style.objectFit = ofit;
@@ -797,6 +1133,7 @@ function openSettingsModal() {
     bgBtns.appendChild(btn('Use URL', 'btn', async () => {
       const u = urlF.input.value.trim();
       if (!u) { toast('Enter an image URL first', true); return; }
+      if (isExternalBlob(u)) { toast('That is a temporary blob: link from another site and won’t load here — use “Upload from device” instead', true); return; }
       if (bg.type === 'upload' && bg.blobId) await removeBlob(bg.blobId);
       bg.type = 'url'; bg.url = u; bg.blobId = null;
       await saveState(); applyBackground(); toast('Background updated');
@@ -821,11 +1158,10 @@ function openSettingsModal() {
     // Image fit / positioning
     const fitWrap = document.createElement('div'); fitWrap.className = 'field'; fitWrap.style.marginTop = '14px';
     const fitLbl = document.createElement('label'); fitLbl.textContent = 'Image fit'; fitWrap.appendChild(fitLbl);
-    const fitSel = document.createElement('select'); fitSel.className = 'select-input';
-    [['cover', 'Fill'], ['contain', 'Fit'], ['stretch', 'Stretch'], ['tile', 'Tile'], ['center', 'Center'], ['parallax', 'Parallax']]
-      .forEach(([v, label]) => { const o = document.createElement('option'); o.value = v; o.textContent = label; fitSel.appendChild(o); });
-    fitSel.value = bg.fit || 'cover';
-    fitWrap.appendChild(fitSel);
+    const fitSel = makeSelect(bg.fit || 'cover', [['cover', 'Fill'], ['contain', 'Fit'], ['stretch', 'Stretch'], ['tile', 'Tile'], ['center', 'Center'], ['parallax', 'Parallax']], async (v) => {
+      bg.fit = v; syncFitUi(); applyBackground(); updateBgPreview(); await saveState();
+    });
+    fitWrap.appendChild(fitSel.wrap);
     modal.appendChild(fitWrap);
 
     const parallaxWrap = makeSlider('Parallax amount', bg.parallax ?? 30, 0, 100, 5, '%', DEFAULT_BG.parallax, async (v, committed) => {
@@ -833,9 +1169,56 @@ function openSettingsModal() {
     });
     modal.appendChild(parallaxWrap);
 
-    const syncFitUi = () => { parallaxWrap.style.display = fitSel.value === 'parallax' ? '' : 'none'; };
-    fitSel.addEventListener('change', async () => { bg.fit = fitSel.value; syncFitUi(); applyBackground(); updateBgPreview(); await saveState(); });
+    const syncFitUi = () => { parallaxWrap.style.display = bg.fit === 'parallax' ? '' : 'none'; };
     syncFitUi();
+
+    // ---- Slideshow ----
+    modal.appendChild(Object.assign(document.createElement('div'), { className: 'divider' }));
+    modal.appendChild(Object.assign(document.createElement('div'), { className: 'section-label', textContent: 'Slideshow' }));
+    const ssInfo = document.createElement('p'); ssInfo.className = 'hint';
+    const ssCount = () => { ssInfo.textContent = `${(bg.slides || []).length} image(s) in rotation. Cycles through them while enabled.`; };
+    ssCount(); modal.appendChild(ssInfo);
+
+    const ssBtns = document.createElement('div'); ssBtns.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-bottom:6px';
+    ssBtns.appendChild(btn('Add image', 'btn', () => pickImage(async blob => {
+      try {
+        const id = await storeBlob(blob);
+        if (!Array.isArray(bg.slides)) bg.slides = [];
+        bg.slides.push(id); ssCount(); await saveState();
+        if (bg.slideshow) applyBackground();
+        toast('Added to slideshow');
+      } catch (e) { toast('Could not save image', true); }
+    })));
+    ssBtns.appendChild(btn('Clear all', 'btn', async () => {
+      for (const id of (bg.slides || [])) await removeBlob(id);
+      bg.slides = []; ssCount(); await saveState(); applyBackground(); toast('Slideshow cleared');
+    }));
+    modal.appendChild(ssBtns);
+
+    const ssRow = document.createElement('div'); ssRow.className = 'toggle-row';
+    const ssLeft = document.createElement('div');
+    ssLeft.innerHTML = `<div class="t-label">Enable slideshow</div><div class="t-sub">Rotate through the images above as the background</div>`;
+    const ssSw = document.createElement('label'); ssSw.className = 'switch';
+    const ssCb = document.createElement('input'); ssCb.type = 'checkbox'; ssCb.checked = !!bg.slideshow;
+    ssSw.append(ssCb, Object.assign(document.createElement('span'), { className: 'slider' }));
+    ssCb.addEventListener('change', async () => { bg.slideshow = ssCb.checked; await saveState(); applyBackground(); syncSsUi(); });
+    ssRow.append(ssLeft, ssSw); modal.appendChild(ssRow);
+
+    const intervalWrap = makeSlider('Interval', bg.slideInterval || 15, 3, 120, 1, 's', DEFAULT_BG.slideInterval, async (v, committed) => {
+      bg.slideInterval = v; if (committed) { await saveState(); applyBackground(); }
+    });
+    modal.appendChild(intervalWrap);
+
+    const ssRandRow = document.createElement('div'); ssRandRow.className = 'toggle-row';
+    ssRandRow.append(Object.assign(document.createElement('div'), { innerHTML: '<div class="t-label">Random order</div>' }));
+    const ssRandSw = document.createElement('label'); ssRandSw.className = 'switch';
+    const ssRandCb = document.createElement('input'); ssRandCb.type = 'checkbox'; ssRandCb.checked = !!bg.slideRandom;
+    ssRandSw.append(ssRandCb, Object.assign(document.createElement('span'), { className: 'slider' }));
+    ssRandCb.addEventListener('change', async () => { bg.slideRandom = ssRandCb.checked; await saveState(); applyBackground(); });
+    ssRandRow.append(ssRandSw); modal.appendChild(ssRandRow);
+
+    const syncSsUi = () => { const on = !!bg.slideshow; intervalWrap.style.display = on ? '' : 'none'; ssRandRow.style.display = on ? '' : 'none'; };
+    syncSsUi();
 
     modal.appendChild(Object.assign(document.createElement('div'), { className: 'divider' }));
 
@@ -843,6 +1226,21 @@ function openSettingsModal() {
     const thLabel = document.createElement('div'); thLabel.className = 'section-label'; thLabel.textContent = 'Theme'; modal.appendChild(thLabel);
     const theme = state.settings.theme;
     let accentInput, bgInput, textInput;
+
+    // Color mode (dark / light / follow system). Switching sets bg+text to that
+    // mode's neutral defaults (still tweakable via the pickers below).
+    const modeWrap = document.createElement('div'); modeWrap.className = 'field';
+    const modeLbl = document.createElement('label'); modeLbl.textContent = 'Color mode'; modeWrap.appendChild(modeLbl);
+    const modeSel = makeSelect(state.settings.themeMode || 'dark', [['dark', 'Dark'], ['light', 'Light'], ['system', 'System']], async (v) => {
+      state.settings.themeMode = v;
+      const N = MODE_NEUTRALS[resolveMode()];
+      theme.bg = N.bg; theme.text = N.text;
+      if (bgInput) bgInput.value = theme.bg;
+      if (textInput) textInput.value = theme.text;
+      applyTheme(); markActivePreset(); await saveState();
+    });
+    modeWrap.appendChild(modeSel.wrap);
+    modal.appendChild(modeWrap);
 
     const presetRow = document.createElement('div'); presetRow.className = 'preset-row';
     function markActivePreset() {
@@ -902,6 +1300,34 @@ function openSettingsModal() {
     cb.addEventListener('change', async () => { state.settings.openInNewTab = cb.checked; await saveState(); });
     row.append(left, sw);
     modal.appendChild(row);
+
+    // Default icon size (per-bookmark override lives in the bookmark editor)
+    const difWrap = document.createElement('div'); difWrap.className = 'field'; difWrap.style.marginTop = '14px';
+    const difLbl = document.createElement('label'); difLbl.textContent = 'Default icon size'; difWrap.appendChild(difLbl);
+    const difSel = makeSelect(state.settings.defaultIconFit || 'logo', [['logo', 'Logo — small, centered'], ['fit', 'Fit — whole image'], ['cover', 'Cover — fill tile']], async (v) => { state.settings.defaultIconFit = v; await saveState(); renderGrid(); });
+    difWrap.appendChild(difSel.wrap);
+    modal.appendChild(difWrap);
+
+    // ---- Widgets ----
+    modal.appendChild(Object.assign(document.createElement('div'), { className: 'divider' }));
+    modal.appendChild(Object.assign(document.createElement('div'), { className: 'section-label', textContent: 'Widgets' }));
+    const wg = state.settings.widgets;
+    const widgetToggle = (labelHtml, key) => {
+      const r = document.createElement('div'); r.className = 'toggle-row';
+      r.append(Object.assign(document.createElement('div'), { innerHTML: labelHtml }));
+      const s = document.createElement('label'); s.className = 'switch';
+      const c = document.createElement('input'); c.type = 'checkbox'; c.checked = !!wg[key];
+      s.append(c, Object.assign(document.createElement('span'), { className: 'slider' }));
+      c.addEventListener('change', async () => { wg[key] = c.checked; await saveState(); renderWidgets(); });
+      r.append(s); modal.appendChild(r);
+    };
+    widgetToggle('<div class="t-label">Clock & date</div>', 'clock');
+    widgetToggle('<div class="t-label">Greeting</div><div class="t-sub">“Good morning, …” by time of day</div>', 'greeting');
+    const nameF = makeField('Your name (for greeting)', wg.name || '', 'text', 'optional');
+    nameF.input.addEventListener('input', async () => { wg.name = nameF.input.value; renderWidgets(); });
+    nameF.input.addEventListener('change', () => saveState());
+    nameF.wrap.style.marginTop = '12px';
+    modal.appendChild(nameF.wrap);
 
     modal.appendChild(Object.assign(document.createElement('div'), { className: 'divider' }));
     const note = document.createElement('p'); note.className = 'hint';
@@ -963,11 +1389,12 @@ function openImportModal() {
       if (!ok) return;
       try {
         state.groups = data.groups;
-        state.bookmarks = data.bookmarks.map((b, i) => Object.assign({ order: i, iconType: 'auto', iconUrl: '', iconBlobId: null }, b));
-        state.settings = Object.assign({ openInNewTab: true, tileSize: 'medium', uiHidden: false, background: { type: 'default', url: '', blobId: null } }, data.settings || {});
+        state.bookmarks = data.bookmarks.map((b, i) => Object.assign({ order: i, iconType: 'auto', iconUrl: '', iconBlobId: null, iconFit: 'default', iconScale: 70, tags: [], notes: '' }, b));
+        state.settings = Object.assign({ openInNewTab: true, tileSize: 'medium', tileSizeCustom: 136, uiHidden: false, locked: false, themeMode: 'dark', defaultIconFit: 'logo', background: { type: 'default', url: '', blobId: null } }, data.settings || {});
         state.settings.theme = Object.assign({}, DEFAULT_THEME, state.settings.theme);
         state.settings.layout = Object.assign({}, DEFAULT_LAYOUT, state.settings.layout);
         state.settings.background = Object.assign({}, DEFAULT_BG, state.settings.background);
+        state.settings.widgets = Object.assign({}, DEFAULT_WIDGETS, state.settings.widgets);
         state.activeGroupId = (data.activeGroupId && state.groups.some(g => g.id === data.activeGroupId)) ? data.activeGroupId : state.groups[0].id;
         await saveState();
         close(); renderGroups(); renderGrid(); applyBackground();
@@ -1000,19 +1427,114 @@ function toast(msg, isError = false) {
   setTimeout(() => { t.style.opacity = '0'; t.style.transition = 'opacity .3s'; setTimeout(() => t.remove(), 320); }, isError ? 5000 : 2600);
 }
 
+// Toast with an action button (e.g. Undo). onAction runs if clicked; onExpire runs
+// if the window passes without action. Returns nothing; self-dismisses after `ms`.
+function toastAction(msg, actionLabel, onAction, onExpire, ms = 6000) {
+  const t = document.createElement('div');
+  t.className = 'toast toast-action';
+  const span = document.createElement('span'); span.textContent = msg;
+  const b = document.createElement('button'); b.className = 'toast-btn'; b.textContent = actionLabel;
+  t.append(span, b);
+  toastRoot.appendChild(t);
+  let done = false;
+  const dismiss = () => { t.style.opacity = '0'; t.style.transition = 'opacity .3s'; setTimeout(() => t.remove(), 320); };
+  const timer = setTimeout(() => { if (done) return; done = true; dismiss(); if (onExpire) onExpire(); }, ms);
+  b.addEventListener('click', () => { if (done) return; done = true; clearTimeout(timer); dismiss(); if (onAction) onAction(); });
+}
+
+/* ---------------- Context menu ---------------- */
+// items: [{ label, danger?, onClick }] or { separator: true }. Renders a themed
+// menu at viewport coords, closing on outside click / Esc / scroll / resize.
+function openContextMenu(x, y, items) {
+  closeContextMenu();
+  const menu = document.createElement('div');
+  menu.className = 'ctx-menu';
+  menu.setAttribute('role', 'menu');
+  items.forEach(it => {
+    if (it.separator) { menu.appendChild(Object.assign(document.createElement('div'), { className: 'ctx-sep' })); return; }
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'ctx-item' + (it.danger ? ' danger' : '');
+    b.setAttribute('role', 'menuitem');
+    b.textContent = it.label;
+    b.addEventListener('click', () => { closeContextMenu(); it.onClick(); });
+    menu.appendChild(b);
+  });
+  document.body.appendChild(menu);
+  const mw = menu.offsetWidth, mh = menu.offsetHeight;
+  menu.style.left = Math.min(x, window.innerWidth - mw - 8) + 'px';
+  menu.style.top = Math.min(y, window.innerHeight - mh - 8) + 'px';
+  _ctxMenu = menu;
+  setTimeout(() => {
+    document.addEventListener('mousedown', _ctxDocDown, true);
+    document.addEventListener('keydown', _ctxKey, true);
+    window.addEventListener('scroll', closeContextMenu, true);
+    window.addEventListener('resize', closeContextMenu);
+  }, 0);
+}
+let _ctxMenu = null;
+function _ctxDocDown(e) { if (_ctxMenu && !_ctxMenu.contains(e.target)) closeContextMenu(); }
+function _ctxKey(e) { if (e.key === 'Escape') { e.stopPropagation(); closeContextMenu(); } }
+function closeContextMenu() {
+  if (!_ctxMenu) return;
+  _ctxMenu.remove(); _ctxMenu = null;
+  document.removeEventListener('mousedown', _ctxDocDown, true);
+  document.removeEventListener('keydown', _ctxKey, true);
+  window.removeEventListener('scroll', closeContextMenu, true);
+  window.removeEventListener('resize', closeContextMenu);
+}
+
+// Delete a bookmark with a 6s Undo window. The linked blob is only freed if the
+// undo window expires (so Undo can fully restore it).
+async function deleteBookmarkWithUndo(bm) {
+  const idx = state.bookmarks.findIndex(b => b.id === bm.id);
+  if (idx === -1) return;
+  const snapshot = state.bookmarks[idx];
+  state.bookmarks.splice(idx, 1);
+  await saveState();
+  renderGroups(); renderGrid();
+  toastAction(`Deleted “${bm.title || hostOf(bm.url)}”`, 'Undo',
+    async () => {
+      const at = Math.min(idx, state.bookmarks.length);
+      state.bookmarks.splice(at, 0, snapshot);
+      await saveState();
+      renderGroups(); renderGrid();
+    },
+    async () => { if (snapshot.iconBlobId) await removeBlob(snapshot.iconBlobId); }
+  );
+}
+
 /* ---------------- Tile size dropdown ---------------- */
 function setupSizeDropdown() {
   const dd = $('#size-dd');
   const trigger = $('#size-trigger');
   const menu = $('#size-menu');
-  function mark() { menu.querySelectorAll('.dd-item').forEach(i => i.classList.toggle('active', i.dataset.size === state.settings.tileSize)); }
+  const customRow = $('#size-menu .dd-custom');
+  const customInput = $('#size-custom');
+  function mark() {
+    menu.querySelectorAll('.dd-item').forEach(i => i.classList.toggle('active', i.dataset.size === state.settings.tileSize));
+    if (customRow) customRow.classList.toggle('active', state.settings.tileSize === 'custom');
+    if (customInput) customInput.value = state.settings.tileSizeCustom || 136;
+  }
   trigger.addEventListener('click', (e) => { e.stopPropagation(); menu.hidden = !menu.hidden; mark(); });
   menu.querySelectorAll('.dd-item').forEach(item => {
     item.addEventListener('click', async () => {
       state.settings.tileSize = item.dataset.size;
-      await saveState(); renderGrid(); menu.hidden = true;
+      await saveState(); renderGrid(); mark(); menu.hidden = true;
     });
   });
+  if (customInput) {
+    const applyCustom = async () => {
+      const min = +customInput.min || 64, max = +customInput.max || 360;
+      let v = Math.round(+customInput.value || 0);
+      if (!v) return;
+      v = Math.max(min, Math.min(max, v));
+      state.settings.tileSize = 'custom';
+      state.settings.tileSizeCustom = v;
+      await saveState(); renderGrid(); mark();
+    };
+    customInput.addEventListener('input', applyCustom);
+    customInput.addEventListener('click', (e) => e.stopPropagation()); // don't close menu
+  }
   document.addEventListener('click', (e) => { if (!dd.contains(e.target)) menu.hidden = true; });
 }
 
@@ -1023,8 +1545,22 @@ function wire() {
   $('#btn-settings').addEventListener('click', openSettingsModal);
   $('#btn-export').addEventListener('click', exportData);
   $('#btn-import').addEventListener('click', openImportModal);
+  $('#btn-lock').addEventListener('click', toggleLocked);
   searchEl.addEventListener('input', () => { searchTerm = searchEl.value.trim(); renderGrid(); });
+  searchEl.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); runOmnibox(); } });
   setupSizeDropdown();
+
+  // Live reorder of group tabs while dragging one (monotonic insertion, see grid).
+  groupsEl.addEventListener('dragover', (e) => {
+    if (!draggingGroupId) return;
+    e.preventDefault();
+    const dragging = groupsEl.querySelector('.group-tab.dragging-group');
+    if (!dragging) return;
+    const addBtn = groupsEl.querySelector('.add-group');
+    const after = groupAfter(e.clientX);
+    if (after == null) { if (addBtn && addBtn.previousElementSibling !== dragging) groupsEl.insertBefore(dragging, addBtn); }
+    else if (after !== dragging && after.previousElementSibling !== dragging) groupsEl.insertBefore(dragging, after);
+  });
 
   // Suppress the browser's native text selection on the 2nd click of a double-click
   // (the blue highlight), except inside real text fields.
@@ -1056,8 +1592,20 @@ async function init() {
   applyLayout();
   applyBackground();
   applyUiHidden();
+  applyLocked();
+  renderWidgets();
   renderGroups();
   renderGrid();
+
+  // Re-apply theme when the OS scheme changes, but only in "system" mode.
+  if (window.matchMedia) {
+    window.matchMedia('(prefers-color-scheme: light)').addEventListener('change', async () => {
+      if (state.settings.themeMode !== 'system') return;
+      const N = MODE_NEUTRALS[resolveMode()];
+      state.settings.theme.bg = N.bg; state.settings.theme.text = N.text;
+      applyTheme(); await saveState();
+    });
+  }
 }
 
 init();

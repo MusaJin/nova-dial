@@ -15,45 +15,57 @@
     <nav class="groups" id="groups" aria-label="Bookmark groups"></nav>
 
     <div class="actions">
-      <label class="search-wrap" data-tip="Search bookmarks">
+      <label class="search-wrap tip" data-tip="Search bookmarks">
         <svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
         <input id="search" name="search" type="text" placeholder="Search…" aria-label="Search bookmarks" autocomplete="off" spellcheck="false" />
       </label>
 
-      <button class="icon-btn tip" id="btn-add" data-tip="Add bookmark" aria-label="Add bookmark">
+      <button class="icon-btn primary tip" id="btn-add" data-tip="Add bookmark" aria-label="Add bookmark">
         <svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
       </button>
 
-      <button class="icon-btn tip" id="btn-group" data-tip="Group settings" aria-label="Group settings">
-        <svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M3 7h6l2 2h10v9a2 2 0 0 1-2 2H3z"/><path d="M3 7V5a2 2 0 0 1 2-2h4l2 2"/></svg>
-      </button>
-
-      <div class="dropdown" id="size-dd">
-        <button class="icon-btn tip" id="size-trigger" data-tip="Tile size" aria-label="Tile size" aria-haspopup="true">
-          <svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+      <div class="toolbar">
+        <button class="icon-btn tip" id="btn-lock" data-tip="Lock layout" aria-label="Lock layout">
+          <svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 7-1.2"/></svg>
         </button>
-        <div class="dd-menu" id="size-menu" role="menu" hidden>
-          <button class="dd-item" data-size="small" role="menuitem">Small</button>
-          <button class="dd-item" data-size="medium" role="menuitem">Medium</button>
-          <button class="dd-item" data-size="large" role="menuitem">Large</button>
+
+        <button class="icon-btn tip" id="btn-group" data-tip="Group settings" aria-label="Group settings">
+          <svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M3 7h6l2 2h10v9a2 2 0 0 1-2 2H3z"/><path d="M3 7V5a2 2 0 0 1 2-2h4l2 2"/></svg>
+        </button>
+
+        <div class="dropdown" id="size-dd">
+          <button class="icon-btn tip" id="size-trigger" data-tip="Tile size" aria-label="Tile size" aria-haspopup="true">
+            <svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          </button>
+          <div class="dd-menu" id="size-menu" role="menu" hidden>
+            <button class="dd-item" data-size="small" role="menuitem">Small</button>
+            <button class="dd-item" data-size="medium" role="menuitem">Medium</button>
+            <button class="dd-item" data-size="large" role="menuitem">Large</button>
+            <div class="dd-custom" data-size="custom">
+              <label for="size-custom">Custom</label>
+              <input id="size-custom" type="number" min="64" max="360" step="4" inputmode="numeric" aria-label="Custom tile size in pixels" />
+              <span>px</span>
+            </div>
+          </div>
         </div>
+
+        <button class="icon-btn tip" id="btn-settings" data-tip="App settings" aria-label="App settings">
+          <svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+
+        <button class="icon-btn tip" id="btn-export" data-tip="Export data" aria-label="Export data">
+          <svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M12 3v12"/><path d="M8 11l4 4 4-4"/><path d="M5 21h14"/></svg>
+        </button>
+
+        <button class="icon-btn tip" id="btn-import" data-tip="Import data" aria-label="Import data">
+          <svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M12 15V3"/><path d="M8 7l4-4 4 4"/><path d="M5 21h14"/></svg>
+        </button>
       </div>
-
-      <button class="icon-btn tip" id="btn-settings" data-tip="App settings" aria-label="App settings">
-        <svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-      </button>
-
-      <button class="icon-btn tip" id="btn-export" data-tip="Export data" aria-label="Export data">
-        <svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M12 3v12"/><path d="M8 11l4 4 4-4"/><path d="M5 21h14"/></svg>
-      </button>
-
-      <button class="icon-btn tip" id="btn-import" data-tip="Import data" aria-label="Import data">
-        <svg viewBox="0 0 24 24" class="ic" aria-hidden="true"><path d="M12 15V3"/><path d="M8 7l4-4 4 4"/><path d="M5 21h14"/></svg>
-      </button>
     </div>
   </header>
 
   <main class="stage">
+    <div class="widgets" id="widgets" hidden></div>
     <div class="grid size-medium" id="grid"></div>
     <div class="empty" id="empty" hidden>
       <div class="empty-emoji">✦</div>
